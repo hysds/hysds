@@ -4,8 +4,12 @@ default Undefined, and a context loaded from ~/.sds/config (YAML)."""
 import ast
 import os
 import unittest
+from unittest import mock
 
 import jinja2
+import redis
+from celery import Celery, states
+from celery.backends.redis import RedisBackend
 
 TEMPLATE_DIR = os.path.join(os.path.dirname(__file__), "..", "configs", "celery")
 TEMPLATE = "celeryconfig.py.tmpl"
@@ -58,6 +62,58 @@ class TestRedisSocketSettings(unittest.TestCase):
         self.assertEqual(assigned(rendered, "REDIS_SOCKET_TIMEOUT"), 30)
         self.assertEqual(assigned(rendered, "REDIS_SOCKET_CONNECT_TIMEOUT"), 10)
         self.assertEqual(assigned(rendered, "REDIS_HEALTH_CHECK_INTERVAL"), 30)
+
+
+class TestResultBackendSettings(unittest.TestCase):
+    """The result backend's Redis calls, e.g. the STARTED write trace_task makes
+    before run_job, give up on a stall and retry instead of failing the task."""
+
+    SETTINGS = ("redis_socket_timeout", "redis_socket_connect_timeout",
+                "result_backend_always_retry", "result_backend_max_retries")
+
+    def backend(self, **settings):
+        app = Celery(set_as_current=False)
+        app.conf.update(settings)
+        return RedisBackend(app=app, url="rediss://127.0.0.1/0?ssl_cert_reqs=none")
+
+    def rendered_backend(self):
+        rendered = render()
+        return self.backend(**{name: assigned(rendered, name) for name in self.SETTINGS})
+
+    def test_finite_defaults(self):
+        rendered = render()
+        self.assertEqual(assigned(rendered, "redis_socket_timeout"), 30)
+        self.assertEqual(assigned(rendered, "redis_socket_connect_timeout"), 10)
+        self.assertIs(assigned(rendered, "result_backend_always_retry"), True)
+        self.assertEqual(assigned(rendered, "result_backend_max_retries"), 10)
+
+    def test_celery_redis_backend_reads_them(self):
+        # a misspelled setting name would be ignored silently
+        backend = self.rendered_backend()
+        self.assertIs(backend.always_retry, True)
+        self.assertEqual(backend.max_retries, 10)
+        self.assertEqual(backend.connparams["socket_timeout"], 30)
+        self.assertEqual(backend.connparams["socket_connect_timeout"], 10)
+        self.assertTrue(backend.exception_safe_to_retry(
+            redis.exceptions.TimeoutError("Timeout connecting to server")))
+
+    def test_started_write_retried_after_a_timeout(self):
+        backend = self.rendered_backend()
+        stalled = redis.exceptions.TimeoutError("Timeout connecting to server")
+        with mock.patch.object(backend, "get", side_effect=[stalled, None]) as get, \
+                mock.patch.object(backend, "_set_with_state") as set_with_state, \
+                mock.patch.object(backend, "_sleep"):
+            backend.store_result("task-id", {"pid": 1, "hostname": "h"}, states.STARTED)
+        self.assertEqual(get.call_count, 2)
+        set_with_state.assert_called_once()
+
+    def test_celery_defaults_fail_the_started_write(self):
+        # what the settings above replace: one stalled call fails the task
+        backend = self.backend()
+        stalled = redis.exceptions.TimeoutError("Timeout connecting to server")
+        with mock.patch.object(backend, "get", side_effect=stalled):
+            with self.assertRaises(redis.exceptions.TimeoutError):
+                backend.store_result("task-id", {"pid": 1, "hostname": "h"}, states.STARTED)
 
 
 if __name__ == "__main__":
