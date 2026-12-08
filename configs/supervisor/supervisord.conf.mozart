@@ -109,7 +109,8 @@ startsecs=10
 
 [program:mozart_logstash_indexer]
 directory={{ OPS_HOME }}/logstash/bin
-command={{ OPS_HOME }}/logstash/bin/logstash -f {{ OPS_HOME }}/mozart/etc/indexer.conf
+{# on a single machine this one indexer also loads the Metrics rules (indexer_metrics.conf) -#}
+command={{ OPS_HOME }}/logstash/bin/logstash -f {{ OPS_HOME }}/mozart/etc/{{ 'indexer*.conf' if SINGLE_MACHINE_CLUSTER else 'indexer.conf' }}
 process_name=%(program_name)s
 priority=1
 numprocs=1

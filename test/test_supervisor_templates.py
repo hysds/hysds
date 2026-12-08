@@ -67,6 +67,42 @@ def test_single_machine_render(comp):
         assert f"/home/ops/{other}/ops/" not in text
 
 
+def test_single_machine_runs_one_instance_stats():
+    """The stats are the host's, so only mozart's program runs on a single machine."""
+    stats = [n for comp in COMPONENTS for n in programs(render(comp, SINGLE_MACHINE_CLUSTER=True)) if n.endswith("_instance_stats")]
+    assert stats == ["mozart_instance_stats"]
+    for comp in COMPONENTS:
+        assert f"{comp}_instance_stats" in programs(render(comp))
+
+
+def test_single_machine_runs_one_logstash_indexer():
+    """Two indexers would share logstash's data folder and Redis list; mozart's loads the Metrics rules too."""
+    indexers = [n for comp in COMPONENTS for n in programs(render(comp, SINGLE_MACHINE_CLUSTER=True)) if n.endswith("_logstash_indexer")]
+    assert indexers == ["mozart_logstash_indexer"]
+    assert "-f /home/ops/mozart/etc/indexer*.conf\n" in render("mozart", SINGLE_MACHINE_CLUSTER=True)
+    assert "-f /home/ops/mozart/etc/indexer.conf\n" in render("mozart")
+    assert "metrics_logstash_indexer" in programs(render("metrics"))
+
+
+def test_metrics_single_machine_indexer_rules():
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(os.path.join(TMPL_DIR, "..", "logstash")))
+    text = env.get_template("indexer.conf.metrics.single_machine").render(
+        METRICS_REDIS_PVT_IP="127.0.0.1", METRICS_REDIS_PASSWORD="pw", METRICS_ES_ENGINE="opensearch",
+        METRICS_ES_PVT_IP=["10.0.0.1"], CA_BUNDLE_CERT="/ca.crt", OS_USER="ops", OS_PASSWORD="9pw")
+    # mozart's indexer.conf already reads the shared "logstash" list; this only adds sdswatch
+    assert re.findall(r'key => "([^"]+)"', text) == ["sdswatch"]
+    assert 'hosts => [\n        "https://10.0.0.1:9200"\n      ]' in text
+    assert 'password => "9pw"' in text  # a password starting with a digit must be quoted
+
+
+def test_logstash_passwords_are_quoted():
+    """Logstash can't parse an unquoted password that starts with a digit, and the generated ones can."""
+    logstash_dir = os.path.join(TMPL_DIR, "..", "logstash")
+    for name in os.listdir(logstash_dir):
+        with open(os.path.join(logstash_dir, name)) as f:
+            assert not re.search(r"password => \{\{", f.read()), name
+
+
 def test_single_machine_keeps_component_config_and_logs():
     """Config stays in the component's own folder (job specs mount ~/verdi/etc); logs follow %(here)s."""
     text = render("factotum", SINGLE_MACHINE_CLUSTER=True)

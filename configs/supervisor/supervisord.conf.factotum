@@ -25,6 +25,8 @@ supervisor.rpcinterface_factory = supervisor.rpcinterface:make_main_rpcinterface
 serverurl=unix://%(here)s/../run/supervisor.sock
 
 {% endif -%}
+{# on a single machine the stats are the host's, so only mozart's instance_stats runs -#}
+{% if not SINGLE_MACHINE_CLUSTER -%}
 [program:factotum_instance_stats]
 directory={{ code_dir }}/ops/hysds/scripts
 command={{ code_dir }}/ops/hysds/scripts/log_instance_stats.py --interval 600
@@ -38,6 +40,7 @@ stdout_logfile_maxbytes=100MB
 stdout_logfile_backups=10
 startsecs=10
 
+{% endif -%}
 [program:on_demand_job]
 directory={{ code_dir }}/ops/hysds
 command=celery --app=hysds worker --concurrency=1 --loglevel=INFO -Q on_demand_job -n %(program_name)s.%(process_num)02d.%%h -O fair --without-mingle --without-gossip --heartbeat-interval=60

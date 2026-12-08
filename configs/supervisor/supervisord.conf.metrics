@@ -25,6 +25,8 @@ supervisor.rpcinterface_factory = supervisor.rpcinterface:make_main_rpcinterface
 serverurl=unix://%(here)s/../run/supervisor.sock
 
 {% endif -%}
+{# on a single machine the stats are the host's, so only mozart's instance_stats runs -#}
+{% if not SINGLE_MACHINE_CLUSTER -%}
 [program:metrics_instance_stats]
 directory={{ code_dir }}/ops/hysds/scripts
 command={{ code_dir }}/ops/hysds/scripts/log_instance_stats.py --interval 600
@@ -38,6 +40,7 @@ stdout_logfile_maxbytes=100MB
 stdout_logfile_backups=10
 startsecs=10
 
+{% endif -%}
 [program:kibana]
 directory={{ OPS_HOME }}/kibana
 command={{ OPS_HOME }}/kibana/bin/kibana
@@ -51,6 +54,8 @@ stdout_logfile_maxbytes=100MB
 stdout_logfile_backups=10
 startsecs=10
 
+{# on a single machine mozart's indexer also does this one's job (indexer.conf.metrics.single_machine) -#}
+{% if not SINGLE_MACHINE_CLUSTER -%}
 [program:metrics_logstash_indexer]
 directory={{ OPS_HOME }}/logstash/bin
 command={{ OPS_HOME }}/logstash/bin/logstash -f {{ OPS_HOME }}/metrics/etc/indexer.conf
@@ -63,3 +68,4 @@ stdout_logfile=%(here)s/../log/%(program_name)s.log
 stdout_logfile_maxbytes=100MB
 stdout_logfile_backups=10
 startsecs=10
+{%- endif %}
