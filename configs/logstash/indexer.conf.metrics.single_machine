@@ -1,0 +1,69 @@
+# Single machine cluster (SINGLE_MACHINE_CLUSTER) only: the Metrics indexing rules, which mozart's logstash
+# indexer loads next to its own indexer.conf (-f indexer*.conf), so one indexer does both jobs.
+#
+# Mozart and Metrics share one Redis there, so job status, job info and instance stats all arrive on the same
+# "logstash" list, which mozart's indexer.conf already reads. A second indexer on that list would take events
+# meant for the other. This file adds what indexer.conf.metrics does for everything mozart's indexer.conf
+# ignores, plus the sdswatch list.
+input {
+  redis {
+    host => "{{ METRICS_REDIS_PVT_IP }}"
+    {% if METRICS_REDIS_PASSWORD != "" %}password => "{{ METRICS_REDIS_PASSWORD }}"{% endif %}
+    # these settings should match the output of the agent
+    data_type => "list"
+    key => "sdswatch"
+
+    # add field to distinguish from logstash
+    add_field => {
+      "@index" => "sdswatch-%{+yyyy.MM.dd}"
+    }
+    ssl => true
+  }
+}
+
+filter {
+  if [resource] not in ["job", "worker", "task", "event"] {
+    # events from the "logstash" list come in through mozart's redis input, which doesn't set @index
+    if ![@index] {
+      mutate {
+        add_field => { "@index" => "logstash-%{+yyyy.MM.dd}" }
+      }
+    }
+    mutate {
+      # set by mozart's indexer.conf for job status handling only
+      remove_field => [ "delete_document" ]
+    }
+  }
+}
+
+output {
+  #stdout { codec => rubydebug }
+
+  if [resource] not in ["job", "worker", "task", "event"] {
+    {{ 'opensearch' if METRICS_ES_ENGINE == 'opensearch' else 'elasticsearch' }} {
+      {%- if METRICS_ES_PVT_IP is iterable and METRICS_ES_PVT_IP is not string %}
+      hosts => [
+        {%- for url in METRICS_ES_PVT_IP %}
+          {%- if url.startswith('https://') %}
+        "{{ url }}"{{ "," if not loop.last else "" }}
+          {%- else %}
+        "{{ 'https://'~url if METRICS_AWS_ES == true or 'es.amazonaws.com' in url else 'https://'~url~':9200' }}"{{ "," if not loop.last else "" }}
+          {%- endif %}
+        {%- endfor %}
+      ]
+      {%- else %}
+        {%- if METRICS_ES_PVT_IP.startswith('https://') %}
+      hosts => ["{{ METRICS_ES_PVT_IP }}"]
+        {%- else %}
+      hosts => ["{{ 'https://'~METRICS_ES_PVT_IP if METRICS_AWS_ES == true or 'es.amazonaws.com' in METRICS_ES_PVT_IP else 'https://'~METRICS_ES_PVT_IP~':9200' }}"]
+        {%- endif %}
+      {%- endif %}
+      index => "%{[@index]}"
+      ssl => true
+      ssl_certificate_verification => false
+      cacert => "{{ CA_BUNDLE_CERT }}"
+      user => {{ OS_USER }}
+      password => "{{ OS_PASSWORD }}"
+    }
+  }
+}
