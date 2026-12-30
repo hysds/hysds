@@ -392,7 +392,8 @@ class Engine:
                     "child_index": child_index, "child_total": child_total}
         tl = step.get("time_limit")
         kwargs = dict(workflow=workflow, tags=[step.get("tag") or sid], priority=self.priority,
-                      time_limit=tl if tl else None, enable_dedup=False)
+                      time_limit=tl if tl else None, enable_dedup=False,
+                      username=doc.get("username"))  # the run's submitter, as for a job submitted directly
         if self.build_job_fn is not None:
             return self.build_job_fn(definition, jt, queue, params, **kwargs)
         from hysds_commons.workflow_job2 import resolve_frozen_job

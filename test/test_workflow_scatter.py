@@ -154,6 +154,13 @@ def test_all_children_fail():
 # ---------------------------------------------------------------------------------------- retries
 
 
+def test_children_and_their_retries_carry_the_username_of_the_run():
+    h = SH(spec_for(retries=1), inputs={"items": list("ab")}, username="alice")
+    h.start()
+    h.bad(1)
+    assert len(h.jobs) == 3 and {j["username"] for _, j in h.jobs} == {"alice"}
+
+
 def test_child_retry_then_success_keeps_the_index():
     h = run_scatter(list("ab"), retries=1)
     first = h.kids()[1][0]

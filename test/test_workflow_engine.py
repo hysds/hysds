@@ -38,7 +38,7 @@ FROZEN = {"job_spec": {"params": []}, "hysds_io": {"params": []}, "container": {
 class Harness:
     """Engine + recorded submissions + an in-memory event queue."""
 
-    def __init__(self, spec, inputs=None, fail_submit=0):
+    def __init__(self, spec, inputs=None, fail_submit=0, username=None):
         self.r = fakeredis.FakeStrictRedis()
         self.jobs, self.queue, self.revoked = [], [], []
         self.fail_submit = fail_submit
@@ -66,6 +66,8 @@ class Harness:
         resolved = {k: (v.get("default")) for k, v in spec["inputs"].items()}
         resolved.update(inputs or {})
         self.run = new_run_doc(spec, "r1", resolved, defs)
+        if username:
+            self.run["username"] = username
         ws.init_run(self.r, spec, self.run, list_key="logstash")
 
     def start(self):
@@ -600,3 +602,19 @@ def test_resume_replayed_run_started_heals_lost_release():
     h.send({"kind": "run_started", "run_id": "r2"})
     b = [j for _, j in h.jobs if j["workflow"]["run_id"] == "r2"]
     assert [j["workflow"]["step_id"] for j in b] == ["b"] and b[0]["params"] == {"v": "A"}
+
+
+def test_jobs_carry_the_username_of_the_run():
+    """Every attempt of every step is submitted as the run's submitter, like a job submitted directly."""
+    spec = make_spec({"a": _step(out=("o",), max_retries=1, retry_on=["worker"]), "b": _step(deps=["a"], ins={"v": _src("$.a.o")})})
+    h = Harness(spec, username="alice")
+    h.start()
+    h.finish("a", status="job-failed", error_class="worker", short_error="x")
+    h.finish("a", {"o": "ok"})
+    assert [(j["workflow"]["step_id"], j["username"]) for _, j in h.jobs] == [("a", "alice")] * 2 + [("b", "alice")]
+
+
+def test_run_without_a_username_still_submits():
+    h = Harness(make_spec(LINEAR))
+    h.start()
+    assert h.jobs[0][1]["username"] is None  # resolve_frozen_job leaves the key out of the job
