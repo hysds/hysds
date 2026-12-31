@@ -56,7 +56,7 @@ import uuid
 
 from hysds import workflow_state as ws
 from hysds_commons.workflow_refs import WorkflowRefError, outputs_to_dict
-from hysds_commons.workflow_refs2 import evaluate_when, resolve_outputs, resolve_step_inputs
+from hysds_commons.workflow_refs2 import evaluate_when, resolve_outputs, resolve_step_inputs, settle_step_outputs
 from hysds_commons.workflow_run2 import (
     TERMINAL_STEP_STATES,
     end_attempt,
@@ -684,7 +684,7 @@ class Engine:
         if status == "job-started":
             return self._started(run_id, sid, idx, event)
         if status == "job-completed":
-            return self._completed(run_id, sid, idx, event)
+            return self._completed(run_id, spec, sid, idx, event)
         if status in FAILURE_STATUSES:
             return self._failed(run_id, spec, sid, idx, event)
         return "ignored: status %r" % (status,)
@@ -703,13 +703,26 @@ class Engine:
         self._update(run_id, fn)
         return "started %s" % sid
 
-    def _completed(self, run_id, sid, idx, event):
+    @staticmethod
+    def _job_outputs(spec, sid, event):
+        """``(outputs, error)`` of a completed job. ``error`` is set when what it reported is invalid or lacks
+        a required output; the step (or scatter child) then fails with class ``outputs`` and is not retried,
+        since a rerun of a job that succeeded is expected to report the same."""
         try:
-            outputs = outputs_to_dict(event.get("workflow_outputs"))
+            reported = outputs_to_dict(event.get("workflow_outputs"))
         except WorkflowRefError as e:
-            return self._failed(run_id, self._spec_of(run_id), sid, idx,
-                                dict(event, status="job-failed", error_class=ERROR_OUTPUTS,
-                                     short_error="invalid workflow outputs: %s" % e), retryable=False)
+            return None, "invalid workflow outputs: %s" % e
+        outputs, missing = settle_step_outputs(spec["steps"][sid], reported)
+        if missing:
+            return None, "step '%s': job completed without required output(s) %s (returned: %s)" % (
+                sid, ", ".join("'%s'" % n for n in missing), ", ".join(sorted(reported)) or "none")
+        return outputs, None
+
+    def _completed(self, run_id, spec, sid, idx, event):
+        outputs, error = self._job_outputs(spec, sid, event)
+        if error:
+            return self._failed(run_id, spec, sid, idx, dict(
+                event, status="job-failed", error_class=ERROR_OUTPUTS, short_error=error), retryable=False)
 
         def fn(d):
             st = d["steps"][sid]
@@ -867,12 +880,10 @@ class Engine:
             ws.scatter_op(self.r, run_id, sid, "started", idx, rec["job"])
             return "started %s[%d]" % (sid, idx)
         if status == "job-completed":
-            try:
-                outputs = outputs_to_dict(event.get("workflow_outputs"))
-            except WorkflowRefError as e:
+            outputs, error = self._job_outputs(spec, sid, event)
+            if error:
                 return self._child_failed(run_id, spec, sid, idx, rec, dict(
-                    event, status="job-failed", error_class=ERROR_OUTPUTS,
-                    short_error="invalid workflow outputs: %s" % e), retryable=False)
+                    event, status="job-failed", error_class=ERROR_OUTPUTS, short_error=error), retryable=False)
             return self._child_settle(run_id, sid, idx, rec, "completed", {"ok": True, "outputs": outputs})
         if status in FAILURE_STATUSES:
             return self._child_failed(run_id, spec, sid, idx, rec, event)

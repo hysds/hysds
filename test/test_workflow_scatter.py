@@ -515,3 +515,42 @@ def test_halt_under_continue_drains_the_scatter_the_same_way():
     assert set(h.revoked[-1][1]) == {kids[1][0], kids[2][0], kids[3][0]}
     h.ok(0)  # 1 of 4 < 0.5: the scatter fails, which outranks the completed halt
     assert h.doc()["status"] == "failed"
+
+
+# ------------------------------------------------------------------ required and optional child outputs
+
+
+def run_declared(threshold, optional=(), n=4, **kw):
+    spec = spec_for(threshold=threshold, **kw)
+    spec["steps"]["s"]["optional_out"] = list(optional)
+    h = SH(spec, inputs={"items": list(range(n))})
+    h.start()
+    return h
+
+
+def test_child_missing_required_output_fails_that_child_within_tolerance():
+    h = run_declared(0.5, retries=2)
+    h.ok(0)
+    h.child(1, outputs={"p": "p1"})  # no "o"
+    assert h.counts()["failed"] == 1 and len(h.jobs) == 4  # not retried
+    h.ok(2)
+    h.ok(3)
+    assert h.doc()["status"] == "completed"
+    assert ws.settled_map(h.r, "r1")["s"]["outputs"] == {"o": ["o0", None, "o2", "o3"], "p": ["p0", None, "p2", "p3"]}
+
+
+def test_child_missing_required_output_over_tolerance_fails_the_step():
+    h = run_declared(1.0, n=2)
+    h.ok(0)
+    h.child(1, outputs={"p": "p1"})
+    d = h.doc()
+    assert d["status"] == "failed" and d["failed_step"] == "s" and d["error_class"] == "scatter_threshold"
+    assert "child 1 (outputs)" in d["steps"]["s"]["error"] and "'o'" in d["steps"]["s"]["error"]
+
+
+def test_child_missing_optional_output_is_null_and_the_child_succeeds():
+    h = run_declared(1.0, optional=("p",), n=2)
+    h.ok(0)
+    h.child(1, outputs={"o": "o1"})
+    assert h.doc()["status"] == "completed" and h.counts()["failed"] == 0
+    assert ws.settled_map(h.r, "r1")["s"]["outputs"] == {"o": ["o0", "o1"], "p": ["p0", None]}

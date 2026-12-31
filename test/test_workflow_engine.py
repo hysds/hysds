@@ -618,3 +618,48 @@ def test_run_without_a_username_still_submits():
     h = Harness(make_spec(LINEAR))
     h.start()
     assert h.jobs[0][1]["username"] is None  # resolve_frozen_job leaves the key out of the job
+
+
+# ------------------------------------------------------------------ required and optional step outputs
+
+
+def _declared(out, optional=(), **kw):
+    return dict(_step(out=out, **kw), optional_out=list(optional))
+
+
+def test_missing_required_output_fails_the_producing_step_without_retry():
+    a = _declared(("o",), max_retries=3, retry_on=["*"])
+    h = Harness(make_spec({"a": a, "b": _declared(("o",), deps=["a"], ins={"v": _src("$.a.o")})}))
+    h.start()
+    h.finish("a", {"outputs_result": "x"})
+    d = h.doc()
+    assert d["status"] == "failed" and d["error_class"] == "outputs" and d["failed_step"] == "a"
+    assert "step 'a'" in d["steps"]["a"]["error"] and "'o'" in d["steps"]["a"]["error"]
+    assert "outputs_result" in d["steps"]["a"]["error"]
+    assert d["steps"]["b"]["state"] == "cancelled" and len(h.jobs) == 1 and validate_run_doc(d) == []
+
+
+def test_missing_required_output_fails_even_when_nothing_reads_it():
+    h = Harness(make_spec({"a": _declared(("o",))}))
+    h.start()
+    h.finish("a")
+    assert h.doc()["status"] == "failed" and h.doc()["failed_step"] == "a"
+
+
+def test_missing_optional_output_reads_as_null():
+    spec = make_spec({"a": _declared(("o", "opt"), optional=("opt",)),
+                      "b": _declared((), deps=["a"], ins={"v": _src("$.a.opt", default="dflt"), "w": _src("$.a.o")})},
+                     outputs={"res": {"type": "string?", "source": ["$.a.opt"]}})
+    h = Harness(spec)
+    h.start()
+    h.finish("a", {"o": "A"})
+    assert h.job_of("b")[1]["params"] == {"v": "dflt", "w": "A"}
+    h.finish("b")
+    assert h.doc()["status"] == "completed" and h.doc()["outputs"] == {"res": None}
+
+
+def test_spec_without_optionality_is_not_checked_at_completion():
+    h = Harness(make_spec({"a": _step(out=("o",))}))  # compiled before optional_out existed
+    h.start()
+    h.finish("a", {"other": "x"})
+    assert h.doc()["status"] == "completed"
